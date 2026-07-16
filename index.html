@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="si">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0">
+<title>RL Sinhala Transcriber — හඬ සිට අකුරු (Audio/Video to Sinhala Text)</title>
+<meta name="description" content="Sri Lanka's own in-browser Sinhala audio & video transcription tool. Upload MP3/MP4/WAV and get Sinhala text — powered by open-source Whisper AI, running entirely on your device. By V.P.R. Lakshan Vidanapathirana.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🎙️</text></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Sinhala:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="bg-field" aria-hidden="true">
+  <div class="bg-glow bg-glow-1"></div>
+  <div class="bg-glow bg-glow-2"></div>
+  <svg class="bg-wave" viewBox="0 0 1440 200" preserveAspectRatio="none"><path d="M0,100 C 200,180 400,20 600,100 C 800,180 1000,20 1200,100 C 1300,140 1400,120 1440,100 L1440,200 L0,200 Z"/></svg>
+</div>
+
+<header class="site-header">
+  <div class="header-inner">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 48 48"><circle cx="24" cy="24" r="22"/><path d="M24 12a6 6 0 0 0-6 6v8a6 6 0 0 0 12 0v-8a6 6 0 0 0-6-6Z" class="mic-body"/><path d="M15 24a9 9 0 0 0 18 0" class="mic-arc"/><path d="M24 33v5" class="mic-arc"/></svg>
+      </div>
+      <div class="brand-text">
+        <h1>RL Sinhala Transcriber</h1>
+        <p class="tagline">හඬ උඩුගත කරන්න → සිංහල අකුරු බාගත කරන්න · 100% Browser AI</p>
+      </div>
+    </div>
+    <div class="header-actions">
+      <span class="badge">v1.0</span>
+      <span class="badge badge-live" id="engineBadge">Engine: —</span>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <section class="hero-strip">
+    <p><strong>ලංකාවේ පළමු</strong> — MP3 / MP4 / WAV / M4A ෆයිල් එකක් උඩුගත කර, Whisper AI තාක්ෂණය භාවිතයෙන් සිංහල පෙළක් ලෙස පරිවර්තනය කරගන්න. ෆයිල් එක ඔබේ browser එකෙන් පිටතට යන්නේ නෑ — සියල්ල ඔබේ device එකේම සිදුවේ.</p>
+  </section>
+
+  <div class="layout-grid">
+
+    <!-- ============ LEFT: UPLOAD & CONTROLS ============ -->
+    <section class="card upload-card">
+      <h2 class="card-title">1. ෆයිල් එක උඩුගත කරන්න</h2>
+
+      <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="Upload audio or video file">
+        <input type="file" id="fileInput" accept="audio/*,video/*,.mp3,.mp4,.wav,.m4a,.aac,.ogg,.webm,.mov" hidden>
+        <div class="dz-icon">
+          <svg viewBox="0 0 24 24"><path d="M12 16V4m0 0 4 4m-4-4-4 4" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg>
+        </div>
+        <p class="dz-title">ෆයිල් එක මෙතනට drag කරන්න, හෝ <span class="dz-link">Browse</span> කරන්න</p>
+        <p class="dz-sub">MP3 · MP4 · WAV · M4A · OGG · WEBM — උපරිම කාලය දිගු වන තරමට processing එකත් වැඩි කාලයක් ගනී</p>
+      </div>
+
+      <div class="file-info" id="fileInfo" hidden>
+        <div class="file-info-row">
+          <div class="file-meta">
+            <strong id="fileName">—</strong>
+            <span id="fileMeta">—</span>
+          </div>
+          <button class="mini-btn" id="removeFileBtn" title="Remove file">✕</button>
+        </div>
+        <audio id="audioPreview" controls hidden></audio>
+        <video id="videoPreview" controls hidden></video>
+      </div>
+
+      <div class="settings-block">
+        <h3 class="settings-title">2. Model එක තෝරන්න</h3>
+        <div class="model-options" id="modelOptions">
+          <label class="model-opt">
+            <input type="radio" name="modelSize" value="tiny">
+            <div class="model-card">
+              <span class="model-name">Tiny</span>
+              <span class="model-sub">වේගවත්ම · අඩු නිරවද්‍යතාවය · ~40MB</span>
+            </div>
+          </label>
+          <label class="model-opt">
+            <input type="radio" name="modelSize" value="base">
+            <div class="model-card">
+              <span class="model-name">Base</span>
+              <span class="model-sub">සමතුලිත · ~75MB</span>
+            </div>
+          </label>
+          <label class="model-opt">
+            <input type="radio" name="modelSize" value="small" checked>
+            <div class="model-card">
+              <span class="model-name">Small <span class="rec-tag">නිර්දේශිත</span></span>
+              <span class="model-sub">වඩාත් නිවැරදි සිංහල · ~250MB · මන්දගාමී</span>
+            </div>
+          </label>
+        </div>
+        <p class="hint-text">පළමු වතාවේදී තෝරන model එක ඔබේ browser එකට download වී cache වේ (Hugging Face CDN එකෙන්). ඊළඟ වතාවේ ඉක්මනින් load වේ.</p>
+      </div>
+
+      <button class="btn btn-primary btn-block" id="transcribeBtn" disabled>
+        <svg viewBox="0 0 24 24" class="btn-icon"><path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v5a3 3 0 0 0 3 3Z"/><path d="M19 11a7 7 0 0 1-14 0" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 18v3" stroke="currentColor" stroke-width="1.8"/></svg>
+        <span>සිංහල පෙළට හරවන්න</span>
+      </button>
+
+      <div class="progress-block" id="progressBlock" hidden>
+        <div class="progress-row">
+          <span id="progressLabel">Model load වෙමින්…</span>
+          <span id="progressPct">0%</span>
+        </div>
+        <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
+        <p class="progress-note" id="progressNote"></p>
+      </div>
+    </section>
+
+    <!-- ============ RIGHT: OUTPUT ============ -->
+    <section class="card output-card">
+      <div class="output-head">
+        <h2 class="card-title">3. සිංහල පිටපත (Transcript)</h2>
+        <div class="counts">
+          <span id="charCount">0 අකුරු</span> · <span id="wordCount">0 වචන</span>
+        </div>
+      </div>
+
+      <div class="transcript-wrap">
+        <textarea id="transcriptOutput" class="transcript-area" rows="14" spellcheck="false"
+          placeholder="ෆයිල් එකක් උඩුගත කර 'සිංහල පෙළට හරවන්න' click කරන්න… පිටපත මෙතන පෙන්වයි. ලැබුණු පසු අවශ්‍ය නම් සකසන්නද (edit) පුළුවන්."></textarea>
+
+        <div class="empty-state" id="emptyState">
+          <svg viewBox="0 0 24 24" class="empty-icon"><path d="M4 6h16M4 12h16M4 18h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          <p>ඔබේ transcript එක මෙතන පෙන්වයි</p>
+        </div>
+      </div>
+
+      <div class="output-actions">
+        <button class="btn btn-outline" id="copyBtn" disabled>📋 Copy</button>
+        <button class="btn btn-outline" id="downloadTxtBtn" disabled>⬇ .txt</button>
+        <button class="btn btn-outline" id="downloadSrtBtn" disabled>⬇ .srt (subtitles)</button>
+        <button class="btn btn-ghost" id="clearOutputBtn" disabled>Clear</button>
+      </div>
+    </section>
+
+  </div>
+
+  <section class="card info-card">
+    <h2 class="card-title">මේක වැඩ කරන්නේ කොහොමද?</h2>
+    <div class="info-grid">
+      <div class="info-item">
+        <span class="info-num">01</span>
+        <h3>100% Client-Side AI</h3>
+        <p>OpenAI ගේ Whisper speech-recognition model එක <strong>transformers.js</strong> හරහා කෙලින්ම ඔබේ browser එකේ run වේ. ෆයිල් එකවත්, හඬවත් කිසිම server එකකට upload වෙන්නේ නෑ — privacy සම්පූර්ණයි.</p>
+      </div>
+      <div class="info-item">
+        <span class="info-num">02</span>
+        <h3>WebGPU / WASM Acceleration</h3>
+        <p>ඔබේ browser එකේ WebGPU සහාය ඇත්නම් ස්වයංක්‍රීයව එය භාවිතා කර වේගවත් processing එකක් ලබා දේ. නැත්නම් CPU (WASM) හරහා run වේ.</p>
+      </div>
+      <div class="info-item">
+        <span class="info-num">03</span>
+        <h3>Subtitle (.srt) Export</h3>
+        <p>Video content creators ලාට වෙනම වාසියක් — timestamps සමඟ .srt subtitle file එකක් ලෙසත් download කරගත හැක.</p>
+      </div>
+    </div>
+    <p class="disclaimer">⚠ සටහන: AI පරිවර්තන ක්‍රියාවලියක් නිසා, පසුබිම් noise වැඩි recordings වල හෝ පැහැදිලි නොවන උච්චාරණ වල නිරවද්‍යතාවය අඩු විය හැක. වඩා හොඳ ප්‍රතිඵල සඳහා පැහැදිලි හඬක් සහිත recording එකක් සහ "Small" model එක යොදාගන්න.</p>
+  </section>
+
+</main>
+
+<footer class="site-footer">
+  <p>Developed by <strong>V.P.R. Lakshan Vidanapathirana</strong> &middot; <a href="https://lakshan.vercel.app" target="_blank" rel="noopener">lakshan.vercel.app</a></p>
+  <p class="copyright">&copy; <span id="copyYear"></span> V.P.R. Lakshan Vidanapathirana. All rights reserved.</p>
+</footer>
+
+<div class="toast" id="toast"></div>
+
+<script type="module" src="script.js"></script>
+</body>
+</html>
