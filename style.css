@@ -215,6 +215,43 @@ body{
 .model-sub{font-size:0.75rem; color:var(--ink-faint); font-family:var(--font-ui);}
 .hint-text{font-size:0.78rem; color:var(--ink-faint); margin:12px 0 0; line-height:1.5; font-family:var(--font-ui);}
 
+/* ---------- advanced (local model) block ---------- */
+.advanced-block{
+  margin-top:18px;
+  border:1px solid var(--line-soft);
+  border-radius:var(--radius-sm);
+  background:rgba(8,23,17,0.3);
+  overflow:hidden;
+}
+.advanced-block summary{
+  cursor:pointer; list-style:none; padding:12px 14px;
+  font-family:var(--font-ui); font-size:0.84rem; font-weight:700;
+  color:var(--jade-300);
+  display:flex; align-items:center; gap:6px;
+}
+.advanced-block summary::-webkit-details-marker{display:none;}
+.advanced-block summary::before{content:'▸'; transition:transform .15s ease;}
+.advanced-block[open] summary::before{transform:rotate(90deg);}
+.advanced-inner{padding:2px 14px 16px;}
+.model-links{display:flex; flex-wrap:wrap; gap:10px; margin:10px 0 14px;}
+.model-links a{
+  font-family:var(--font-ui); font-size:0.78rem; font-weight:600;
+  color:var(--brass-light); text-decoration:none;
+  border:1px solid rgba(217,169,78,0.3); border-radius:999px;
+  padding:5px 12px; transition:background .15s ease;
+}
+.model-links a:hover{background:rgba(217,169,78,0.1);}
+.local-model-status{
+  font-size:0.78rem; color:var(--jade-300); margin:10px 0 0; line-height:1.6;
+  font-family:var(--font-ui);
+}
+.link-btn{
+  background:none; border:none; padding:0; margin-left:4px;
+  color:var(--brass-light); text-decoration:underline; cursor:pointer;
+  font-size:0.78rem; font-family:var(--font-ui);
+}
+.progress-note-muted{opacity:0.75;}
+
 /* ---------- buttons ---------- */
 .btn{
   font-family:var(--font-ui); font-weight:700; font-size:0.9rem;
@@ -288,8 +325,9 @@ body{
 
 /* ---------- info card ---------- */
 .info-card{margin-top:22px;}
-.info-grid{display:grid; grid-template-columns:repeat(3,1fr); gap:18px; margin-top:6px;}
-@media (max-width:800px){.info-grid{grid-template-columns:1fr;}}
+.info-grid{display:grid; grid-template-columns:repeat(4,1fr); gap:18px; margin-top:6px;}
+@media (max-width:1000px){.info-grid{grid-template-columns:repeat(2,1fr);}}
+@media (max-width:560px){.info-grid{grid-template-columns:1fr;}}
 .info-item{border-left:2px solid var(--line); padding-left:16px;}
 .info-num{
   font-family:var(--font-display); font-size:0.78rem; font-weight:700;

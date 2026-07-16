@@ -94,8 +94,26 @@
             </div>
           </label>
         </div>
-        <p class="hint-text">පළමු වතාවේදී තෝරන model එක ඔබේ browser එකට download වී cache වේ (Hugging Face CDN එකෙන්). ඊළඟ වතාවේ ඉක්මනින් load වේ.</p>
+        <p class="hint-text">Default විදිහට model එක Hugging Face CDN එකෙන් download වී browser cache එකට යයි (weak PC වල මෙය slow කරන්න පුළුවන්). පහළින් local folder එකක් තෝරොත් cache/download දෙකම skip වේ.</p>
       </div>
+
+      <details class="advanced-block">
+        <summary>🖥️ දියුණු විකල්පය — Model එක ඔබේ Computer එකෙන්ම load කරන්න (download/cache නැතුව)</summary>
+        <div class="advanced-inner">
+          <p class="hint-text">
+            <strong>1 වන පියවර —</strong> පහත ලින්ක් එකෙන් ඔබට අවශ්‍ය model එකේ <em>සම්පූර්ණ folder එක</em> (onnx subfolder එකද සමඟින්) manually download කරගන්න:
+          </p>
+          <div class="model-links">
+            <a href="https://huggingface.co/Xenova/whisper-tiny/tree/main" target="_blank" rel="noopener">Tiny files ↗</a>
+            <a href="https://huggingface.co/Xenova/whisper-base/tree/main" target="_blank" rel="noopener">Base files ↗</a>
+            <a href="https://huggingface.co/Xenova/whisper-small/tree/main" target="_blank" rel="noopener">Small files ↗</a>
+          </div>
+          <p class="hint-text"><strong>2 වන පියවර —</strong> download කරගත් folder එකම (files ඇති folder එක) පහත බොත්තමෙන් select කරන්න. එතකොට transcribe කරන කොට browser එක එම folder එකෙන්ම කෙලින්ම model එක කියවයි — network download එකක් හෝ cache write එකක් සිදු නොවේ, එමගින් slowdown එක වළක්වයි.</p>
+          <input type="file" id="localModelInput" webkitdirectory multiple hidden>
+          <button type="button" class="btn btn-outline btn-block" id="selectLocalModelBtn">📁 Model Folder එක Select කරන්න</button>
+          <p class="local-model-status" id="localModelStatus"></p>
+        </div>
+      </details>
 
       <button class="btn btn-primary btn-block" id="transcribeBtn" disabled>
         <svg viewBox="0 0 24 24" class="btn-icon"><path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v5a3 3 0 0 0 3 3Z"/><path d="M19 11a7 7 0 0 1-14 0" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 18v3" stroke="currentColor" stroke-width="1.8"/></svg>
@@ -109,6 +127,7 @@
         </div>
         <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
         <p class="progress-note" id="progressNote"></p>
+        <p class="progress-note progress-note-muted">Processing එක Web Worker එකක් තුළ, කුඩා chunks වශයෙන් සිදුවේ — screen එක freeze වෙන්නේ නෑ. chunk එකක් ඉවර වූ විගස transcript එක එතනම update වේ.</p>
       </div>
     </section>
 
@@ -151,13 +170,18 @@
       </div>
       <div class="info-item">
         <span class="info-num">02</span>
-        <h3>WebGPU / WASM Acceleration</h3>
-        <p>ඔබේ browser එකේ WebGPU සහාය ඇත්නම් ස්වයංක්‍රීයව එය භාවිතා කර වේගවත් processing එකක් ලබා දේ. නැත්නම් CPU (WASM) හරහා run වේ.</p>
+        <h3>Web Worker — Freeze නෑ</h3>
+        <p>Model load කිරීමත්, පරිවර්තනයත් සිදුවෙන්නේ background <strong>Web Worker</strong> එකක — main screen එක කිසිවිටෙක "Not Responding" වෙන්නේ නෑ, දිගටම භාවිතා කරන්න පුළුවන්.</p>
       </div>
       <div class="info-item">
         <span class="info-num">03</span>
-        <h3>Subtitle (.srt) Export</h3>
-        <p>Video content creators ලාට වෙනම වාසියක් — timestamps සමඟ .srt subtitle file එකක් ලෙසත් download කරගත හැක.</p>
+        <h3>Chunk-by-Chunk Streaming</h3>
+        <p>දිගු ෆයිල් එක කුඩා කොටස් වලට කඩලා, එකින් එක process කරයි. Chunk එකක් ඉවර වූ විගසම එහි transcript එක එකවරම පෙන්වයි — සම්පූර්ණ ෆයිල් එක ඉවර වෙනකන් රැඳී සිටින්න ඕන නෑ.</p>
+      </div>
+      <div class="info-item">
+        <span class="info-num">04</span>
+        <h3>Local Model Mode</h3>
+        <p>Model එක manually download කර folder එකක් ලෙස select කළොත්, browser cache/download දෙකම skip වී, කෙලින්ම disk එකෙන් load වේ — weak PC වල slowdown එක අඩු කරයි.</p>
       </div>
     </div>
     <p class="disclaimer">⚠ සටහන: AI පරිවර්තන ක්‍රියාවලියක් නිසා, පසුබිම් noise වැඩි recordings වල හෝ පැහැදිලි නොවන උච්චාරණ වල නිරවද්‍යතාවය අඩු විය හැක. වඩා හොඳ ප්‍රතිඵල සඳහා පැහැදිලි හඬක් සහිත recording එකක් සහ "Small" model එක යොදාගන්න.</p>

@@ -1,19 +1,20 @@
 /* ============================================================
    RL Sinhala Transcriber — script.js
-   100% client-side speech-to-text using transformers.js
-   (runs OpenAI Whisper models directly in the browser via
-   WebGPU or WASM — no server, no API key, no upload).
+   Main-thread UI logic. All heavy AI work (model load +
+   transcription) runs inside worker.js so the page and the
+   rest of the computer never freeze. Audio is transcribed in
+   sequential chunks, with the transcript updating live as each
+   chunk finishes.
    By V.P.R. Lakshan Vidanapathirana — lakshan.vercel.app
    ============================================================ */
 
-import {
-  pipeline,
-  env,
-} from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.2.4";
-
-// Keep everything cached locally in the browser (IndexedDB) between visits.
-env.allowLocalModels = false;
-env.useBrowserCache = true;
+const MODEL_MAP = {
+  tiny: "Xenova/whisper-tiny",
+  base: "Xenova/whisper-base",
+  small: "Xenova/whisper-small",
+};
+const CHUNK_SECONDS = 28; // per-chunk audio length sent to the model
+const SAMPLE_RATE = 16000;
 
 /* ---------------- DOM refs ---------------- */
 const dropzone = document.getElementById("dropzone");
@@ -43,22 +44,87 @@ const engineBadge = document.getElementById("engineBadge");
 const toast = document.getElementById("toast");
 const copyYearEl = document.getElementById("copyYear");
 
+const localModelInput = document.getElementById("localModelInput");
+const selectLocalModelBtn = document.getElementById("selectLocalModelBtn");
+const localModelStatus = document.getElementById("localModelStatus");
+
 copyYearEl.textContent = new Date().getFullYear();
 
 /* ---------------- state ---------------- */
 let currentFile = null;
 let currentFileURL = null;
 let isVideo = false;
-let transcriberPipeline = null;
-let loadedModelSize = null;
 let lastChunks = null; // for .srt export
 let device = "wasm";
+let usingLocalModel = false;
 
-const MODEL_MAP = {
-  tiny: "Xenova/whisper-tiny",
-  base: "Xenova/whisper-base",
-  small: "Xenova/whisper-small",
+/* ---------------- worker setup ---------------- */
+const worker = new Worker("worker.js", { type: "module" });
+
+let modelReadyResolve = null;
+let modelReadyReject = null;
+let loadProgressCb = null;
+const chunkResolvers = new Map();
+
+worker.onmessage = (e) => {
+  const msg = e.data || {};
+  switch (msg.type) {
+    case "load-progress":
+      if (loadProgressCb) loadProgressCb(msg.data);
+      break;
+    case "model-ready":
+      if (modelReadyResolve) { modelReadyResolve(); modelReadyResolve = null; modelReadyReject = null; }
+      break;
+    case "chunk-result": {
+      const resolver = chunkResolvers.get(msg.chunkIndex);
+      if (resolver) { resolver.resolve(msg); chunkResolvers.delete(msg.chunkIndex); }
+      break;
+    }
+    case "local-files-ready":
+      showToast(`✓ Local model files ${msg.count}ක් load කරගන්නා ලදී`);
+      break;
+    case "error": {
+      if (msg.chunkIndex != null && chunkResolvers.has(msg.chunkIndex)) {
+        chunkResolvers.get(msg.chunkIndex).reject(new Error(msg.message));
+        chunkResolvers.delete(msg.chunkIndex);
+      } else if (modelReadyReject) {
+        modelReadyReject(new Error(msg.message));
+        modelReadyResolve = null;
+        modelReadyReject = null;
+      } else {
+        console.error(msg.message);
+      }
+      break;
+    }
+    default:
+      break;
+  }
 };
+
+function loadModelInWorker(modelSize, onProgress) {
+  return new Promise((resolve, reject) => {
+    modelReadyResolve = resolve;
+    modelReadyReject = reject;
+    loadProgressCb = onProgress;
+    worker.postMessage({
+      type: "load-model",
+      modelSize,
+      device,
+      modelId: MODEL_MAP[modelSize],
+    });
+  });
+}
+
+function transcribeChunkInWorker(audio, chunkIndex, totalChunks, timeOffset) {
+  return new Promise((resolve, reject) => {
+    chunkResolvers.set(chunkIndex, { resolve, reject });
+    // Transfer the underlying buffer — avoids copying large audio data.
+    worker.postMessage(
+      { type: "transcribe-chunk", audio, chunkIndex, totalChunks, timeOffset },
+      [audio.buffer]
+    );
+  });
+}
 
 /* ---------------- engine / device detection ---------------- */
 (async function detectEngine() {
@@ -86,6 +152,38 @@ function showToast(msg) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => toast.classList.remove("show"), 3200);
 }
+
+/* ---------------- local model folder selection ---------------- */
+selectLocalModelBtn.addEventListener("click", () => localModelInput.click());
+
+localModelInput.addEventListener("change", async (e) => {
+  const files = Array.from(e.target.files || []);
+  const relevant = files.filter((f) => /\.(onnx|json|txt)$/i.test(f.name));
+
+  if (!relevant.length) {
+    showToast("⚠ මෙම folder එකේ model files (.onnx/.json) හමු නොවුණි");
+    return;
+  }
+
+  const payload = relevant.map((f) => ({
+    relPath: f.webkitRelativePath || f.name,
+    blob: f,
+  }));
+
+  worker.postMessage({ type: "set-local-files", files: payload });
+  usingLocalModel = true;
+  localModelStatus.innerHTML =
+    `✓ ${relevant.length} files select කර ඇත — <strong>local mode active</strong> (cache/download skip වේ). ` +
+    `<button type="button" class="link-btn" id="clearLocalModelBtn">Remote/cache mode වෙත මාරු වන්න</button>`;
+
+  document.getElementById("clearLocalModelBtn").addEventListener("click", () => {
+    worker.postMessage({ type: "clear-local-files" });
+    usingLocalModel = false;
+    localModelInput.value = "";
+    localModelStatus.textContent = "";
+    showToast("Remote/cache mode වෙත මාරු විය");
+  });
+});
 
 /* ---------------- file handling ---------------- */
 function humanSize(bytes) {
@@ -162,7 +260,7 @@ removeFileBtn.addEventListener("click", (e) => {
   if (currentFileURL) { URL.revokeObjectURL(currentFileURL); currentFileURL = null; }
 });
 
-/* ---------------- audio decode + resample to 16kHz mono ---------------- */
+/* ---------------- audio decode + resample to 16kHz mono (main thread) ---------------- */
 async function fileToMono16k(file) {
   const arrayBuffer = await file.arrayBuffer();
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -170,59 +268,28 @@ async function fileToMono16k(file) {
   const audioBuffer = await decodeCtx.decodeAudioData(arrayBuffer);
   decodeCtx.close();
 
-  const targetRate = 16000;
   const offline = new OfflineAudioContext(
     1,
-    Math.ceil(audioBuffer.duration * targetRate),
-    targetRate
+    Math.ceil(audioBuffer.duration * SAMPLE_RATE),
+    SAMPLE_RATE
   );
   const source = offline.createBufferSource();
   source.buffer = audioBuffer;
   source.connect(offline.destination);
   source.start(0);
   const rendered = await offline.startRendering();
-  return {
-    data: rendered.getChannelData(0),
-    duration: audioBuffer.duration,
-  };
+  return { data: rendered.getChannelData(0), duration: audioBuffer.duration };
 }
 
-/* ---------------- model loading ---------------- */
-async function ensureModel(modelSize) {
-  if (transcriberPipeline && loadedModelSize === modelSize) return transcriberPipeline;
-
-  transcriberPipeline = null;
-  progressBlock.hidden = false;
-  progressLabel.textContent = `"${modelSize}" model download වෙමින්…`;
-  progressNote.textContent = "පළමු වතාවේ පමණි — Hugging Face CDN එකෙන් download කර ඔබේ browser එකේ cache වේ.";
-  setProgress(0);
-
-  const fileProgress = new Map();
-
-  const opts = {
-    progress_callback: (p) => {
-      if (p.status === "progress" && p.file) {
-        fileProgress.set(p.file, p.progress || 0);
-        const values = Array.from(fileProgress.values());
-        const avg = values.reduce((a, b) => a + b, 0) / values.length;
-        setProgress(avg);
-      } else if (p.status === "done" && p.file) {
-        fileProgress.set(p.file, 100);
-      }
-    },
-  };
-
-  if (device === "webgpu") opts.device = "webgpu";
-
-  const pipe = await pipeline(
-    "automatic-speech-recognition",
-    MODEL_MAP[modelSize],
-    opts
-  );
-
-  transcriberPipeline = pipe;
-  loadedModelSize = modelSize;
-  return pipe;
+function splitAudio(float32, chunkSeconds) {
+  const chunkSize = chunkSeconds * SAMPLE_RATE;
+  const chunks = [];
+  for (let start = 0; start < float32.length; start += chunkSize) {
+    const end = Math.min(start + chunkSize, float32.length);
+    // .slice() copies — each chunk becomes an independent transferable buffer.
+    chunks.push({ data: float32.slice(start, end), timeOffset: start / SAMPLE_RATE });
+  }
+  return chunks.length ? chunks : [{ data: float32, timeOffset: 0 }];
 }
 
 function setProgress(pct) {
@@ -231,7 +298,7 @@ function setProgress(pct) {
   progressPct.textContent = clamped.toFixed(0) + "%";
 }
 
-/* ---------------- transcription ---------------- */
+/* ---------------- transcription flow ---------------- */
 transcribeBtn.addEventListener("click", async () => {
   if (!currentFile) return;
 
@@ -243,54 +310,74 @@ transcribeBtn.addEventListener("click", async () => {
   downloadSrtBtn.disabled = true;
   clearOutputBtn.disabled = true;
   transcriptOutput.value = "";
+  lastChunks = null;
   updateCounts();
+  progressBlock.hidden = false;
 
   try {
-    const pipe = await ensureModel(modelSize);
+    // 1) Load model (in worker — page stays responsive)
+    progressLabel.textContent = usingLocalModel
+      ? `"${modelSize}" model එක ඔබේ folder එකෙන් load වෙමින්…`
+      : `"${modelSize}" model download/load වෙමින්…`;
+    progressNote.textContent = usingLocalModel
+      ? "Local mode — network download කිසිවක් සිදු නොවේ."
+      : "පළමු වතාවේ පමණි — ඊළඟට browser cache එකෙන් ඉක්මනින් load වේ.";
+    setProgress(0);
 
+    const fileProgress = new Map();
+    await loadModelInWorker(modelSize, (p) => {
+      if (p.status === "progress" && p.file) {
+        fileProgress.set(p.file, p.progress || 0);
+        const values = Array.from(fileProgress.values());
+        const avg = values.reduce((a, b) => a + b, 0) / values.length;
+        setProgress(avg);
+      }
+    });
+
+    // 2) Decode + resample audio on main thread (fast, then handed off)
     progressLabel.textContent = "Audio decode වෙමින්…";
     progressNote.textContent = "";
     setProgress(0);
     const { data: audioData, duration } = await fileToMono16k(currentFile);
 
-    progressLabel.textContent = "සිංහල පෙළට හරවමින්… (කාලය ගතවිය හැක)";
-    progressNote.textContent = `කාලසීමාව: ~${Math.round(duration)} තත්පර`;
-    setProgress(15);
+    // 3) Split into chunks and transcribe sequentially in the worker,
+    //    streaming each chunk's text into the transcript as it lands.
+    const chunks = splitAudio(audioData, CHUNK_SECONDS);
+    let combinedText = "";
+    const combinedChunks = [];
 
-    // Simulated progress climb while the model runs (transformers.js does not
-    // emit granular progress during generation itself).
-    let simulated = 15;
-    const simTimer = setInterval(() => {
-      simulated = Math.min(simulated + 2, 92);
-      setProgress(simulated);
-    }, 900);
+    for (let i = 0; i < chunks.length; i++) {
+      progressLabel.textContent = `සිංහල පෙළට හරවමින්… (කොටස ${i + 1}/${chunks.length})`;
+      progressNote.textContent = `මුළු කාලසීමාව: ~${Math.round(duration)} තත්පර`;
 
-    const output = await pipe(audioData, {
-      language: "sinhala",
-      task: "transcribe",
-      chunk_length_s: 30,
-      stride_length_s: 5,
-      return_timestamps: true,
-    });
+      const result = await transcribeChunkInWorker(chunks[i].data, i, chunks.length, chunks[i].timeOffset);
 
-    clearInterval(simTimer);
-    setProgress(100);
+      const pieceText = (result.text || "").trim();
+      if (pieceText) {
+        combinedText += (combinedText ? " " : "") + pieceText;
+        transcriptOutput.value = combinedText;
+        updateCounts();
+        copyBtn.disabled = false;
+        downloadTxtBtn.disabled = false;
+        clearOutputBtn.disabled = false;
+      }
+
+      (result.chunks || []).forEach((c) => {
+        const [s, en] = c.timestamp || [0, 0];
+        combinedChunks.push({
+          text: c.text || "",
+          timestamp: [(s ?? 0) + result.timeOffset, (en ?? s ?? 0) + result.timeOffset],
+        });
+      });
+      lastChunks = combinedChunks;
+      downloadSrtBtn.disabled = !(lastChunks && lastChunks.length);
+
+      setProgress(((i + 1) / chunks.length) * 100);
+    }
+
     progressLabel.textContent = "සම්පූර්ණයි ✓";
     progressNote.textContent = "";
-
-    const text = (output.text || "").trim();
-    transcriptOutput.value = text;
-    lastChunks = output.chunks || null;
-    updateCounts();
-
-    const hasText = text.length > 0;
-    copyBtn.disabled = !hasText;
-    downloadTxtBtn.disabled = !hasText;
-    downloadSrtBtn.disabled = !(lastChunks && lastChunks.length);
-    clearOutputBtn.disabled = !hasText;
-
-    showToast(hasText ? "✓ Transcript එක සකස් විය" : "හඬක් හඳුනාගත නොහැකි විය");
-
+    showToast(combinedText ? "✓ Transcript එක සම්පූර්ණයි" : "හඬක් හඳුනාගත නොහැකි විය");
     setTimeout(() => { progressBlock.hidden = true; }, 1500);
   } catch (err) {
     console.error(err);
