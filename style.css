@@ -213,6 +213,11 @@ body{
   font-family:var(--font-ui);
 }
 .model-sub{font-size:0.75rem; color:var(--ink-faint); font-family:var(--font-ui);}
+.warn-tag{
+  font-size:0.65rem; font-weight:700; color:var(--danger);
+  background:rgba(224,116,90,0.14); padding:2px 7px; border-radius:999px; margin-left:6px;
+  font-family:var(--font-ui);
+}
 .hint-text{font-size:0.78rem; color:var(--ink-faint); margin:12px 0 0; line-height:1.5; font-family:var(--font-ui);}
 
 /* ---------- advanced (local model) block ---------- */

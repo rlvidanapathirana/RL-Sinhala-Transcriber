@@ -73,45 +73,42 @@
         <h3 class="settings-title">2. Model එක තෝරන්න</h3>
         <div class="model-options" id="modelOptions">
           <label class="model-opt">
-            <input type="radio" name="modelSize" value="tiny">
+            <input type="radio" name="modelSize" value="turbo" checked>
             <div class="model-card">
-              <span class="model-name">Tiny</span>
-              <span class="model-sub">වේගවත්ම · අඩු නිරවද්‍යතාවය · ~40MB</span>
+              <span class="model-name">Large-v3 Turbo <span class="rec-tag">නිර්දේශිත</span></span>
+              <span class="model-sub">සිංහල ලෙසම නිවැරදිව හඳුනාගනී (English බවට හැරෙන්නේ නෑ) · ~900MB–1.5GB</span>
+            </div>
+          </label>
+          <label class="model-opt">
+            <input type="radio" name="modelSize" value="small">
+            <div class="model-card">
+              <span class="model-name">Small <span class="warn-tag">⚠ අවදානම්</span></span>
+              <span class="model-sub">වේගවත් · ~250MB · සිංහල වචන සමහරවිට English බවට පරිවර්තනය කරයි</span>
             </div>
           </label>
           <label class="model-opt">
             <input type="radio" name="modelSize" value="base">
             <div class="model-card">
-              <span class="model-name">Base</span>
-              <span class="model-sub">සමතුලිත · ~75MB</span>
-            </div>
-          </label>
-          <label class="model-opt">
-            <input type="radio" name="modelSize" value="small" checked>
-            <div class="model-card">
-              <span class="model-name">Small <span class="rec-tag">නිර්දේශිත</span></span>
-              <span class="model-sub">වඩාත් නිවැරදි සිංහල · ~250MB · මන්දගාමී</span>
+              <span class="model-name">Base <span class="warn-tag">⚠ අවදානම්</span></span>
+              <span class="model-sub">වේගවත්ම · ~75MB · සිංහල සඳහා විශ්වාසදායක නෑ</span>
             </div>
           </label>
         </div>
+        <p class="hint-text">
+          <strong>මොකද Small/Base වලින් English text එනවද?</strong> Whisper ගේ කුඩා models (tiny/base/small) සිංහල වගේ low-resource languages සඳහා ප්‍රමාණවත් training data නැති නිසා, language එක force කළත් සමහරවිට ඉංග්‍රීසි වචනවලට "පරිවර්තනය" කර දානවා — මේක තහවුරු වූ Whisper limitation එකක්, අපේ code එකේ bug එකක් නෙවෙයි. <strong>Large-v3 Turbo</strong> model එකට මෙම ගැටලුව නෑ.
+        </p>
         <p class="hint-text">Default විදිහට model එක Hugging Face CDN එකෙන් download වී browser cache එකට යයි (weak PC වල මෙය slow කරන්න පුළුවන්). පහළින් local folder එකක් තෝරොත් cache/download දෙකම skip වේ.</p>
       </div>
 
-      <details class="advanced-block">
-        <summary>🖥️ දියුණු විකල්පය — Model එක ඔබේ Computer එකෙන්ම load කරන්න (download/cache නැතුව)</summary>
+      <details class="advanced-block" open>
+        <summary>🖥️ Model එක Computer එකේ Folder එකක Save කරගන්න (Cache නොකර)</summary>
         <div class="advanced-inner">
           <p class="hint-text">
-            <strong>1 වන පියවර —</strong> පහත ලින්ක් එකෙන් ඔබට අවශ්‍ය model එකේ <em>සම්පූර්ණ folder එක</em> (onnx subfolder එකද සමඟින්) manually download කරගන්න:
+            Folder එකක් select කරන්න — <strong>tool එකම</strong> model එක download කර එම folder එකට save කරයි (manual download කරගන්න ඕන නෑ). ඊළඟ වතාවේ site එකට එනකොට <em>ඒ folder එකෙන්ම කෙලින්ම</em> load වේ — browser cache එකකට යන්නේ නෑ, යළි download වෙන්නේත් නෑ. ඔබට කලින්ම folder එකක downloaded model files තියෙනවා නම්, ඒවත් ස්වයංක්‍රීයව හඳුනාගෙන භාවිතා කරයි.
           </p>
-          <div class="model-links">
-            <a href="https://huggingface.co/Xenova/whisper-tiny/tree/main" target="_blank" rel="noopener">Tiny files ↗</a>
-            <a href="https://huggingface.co/Xenova/whisper-base/tree/main" target="_blank" rel="noopener">Base files ↗</a>
-            <a href="https://huggingface.co/Xenova/whisper-small/tree/main" target="_blank" rel="noopener">Small files ↗</a>
-          </div>
-          <p class="hint-text"><strong>2 වන පියවර —</strong> download කරගත් folder එකම (files ඇති folder එක) පහත බොත්තමෙන් select කරන්න. එතකොට transcribe කරන කොට browser එක එම folder එකෙන්ම කෙලින්ම model එක කියවයි — network download එකක් හෝ cache write එකක් සිදු නොවේ, එමගින් slowdown එක වළක්වයි.</p>
-          <input type="file" id="localModelInput" webkitdirectory multiple hidden>
-          <button type="button" class="btn btn-outline btn-block" id="selectLocalModelBtn">📁 Model Folder එක Select කරන්න</button>
-          <p class="local-model-status" id="localModelStatus"></p>
+          <button type="button" class="btn btn-outline btn-block" id="pickStorageFolderBtn">📁 ගබඩා ස්ථානය (Folder) එකක් තෝරන්න</button>
+          <p class="local-model-status" id="storageStatus"></p>
+          <p class="hint-text" id="unsupportedNote" hidden>⚠ ඔබේ browser එකේ මෙම feature එකට සහාය නෑ — <strong>Chrome හෝ Edge</strong> පමණක් සහාය දක්වයි. මෙතනින් තොරව normal cache mode එකෙන්ම tool එක වැඩ කරයි.</p>
         </div>
       </details>
 

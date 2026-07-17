@@ -3,6 +3,15 @@
    Runs entirely off the main thread so the page and the rest
    of the computer stay responsive while the model loads and
    while transcription runs (no "Not Responding" freezes).
+
+   Model storage: instead of the browser's own Cache Storage
+   (which can bloat/slow some machines), this worker can read
+   and write model files directly to a real folder on disk that
+   the person picked via the File System Access API. On first
+   use for a given model, files are downloaded once and saved
+   into that folder; on every later use (this session or a
+   future visit), matching files already in the folder are read
+   straight from disk — no network call, no browser cache.
    ============================================================ */
 
 import {
@@ -11,10 +20,10 @@ import {
 } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.2.4";
 
 env.allowLocalModels = false;
-env.useBrowserCache = true;
+env.useBrowserCache = true; // used only when no storage folder has been picked
 
-/* ---------- local-file interception (manual model folder mode) ---------- */
-let localFileMap = null; // Map<string relPathSuffix, Blob>
+/* ---------- disk-backed model cache (File System Access API) ---------- */
+let storageDirHandle = null; // FileSystemDirectoryHandle, set from main thread
 
 function guessContentType(name) {
   if (name.endsWith(".json")) return "application/json";
@@ -23,19 +32,73 @@ function guessContentType(name) {
   return "application/octet-stream";
 }
 
+// Turn a Hugging Face file URL into a stable relative path we can mirror
+// on disk, e.g. ".../onnx-community/whisper-large-v3-turbo/resolve/main/onnx/x.onnx"
+// -> "onnx-community/whisper-large-v3-turbo/onnx/x.onnx"
+function urlToRelPath(url) {
+  try {
+    const u = new URL(url);
+    return u.pathname.replace(/^\//, "").replace("/resolve/main/", "/");
+  } catch {
+    return null;
+  }
+}
+
+async function getNestedFileHandle(rootHandle, relPath, create) {
+  const parts = relPath.split("/").filter(Boolean);
+  let dir = rootHandle;
+  for (let i = 0; i < parts.length - 1; i++) {
+    dir = await dir.getDirectoryHandle(parts[i], { create });
+  }
+  return dir.getFileHandle(parts[parts.length - 1], { create });
+}
+
+async function readFromDisk(relPath) {
+  try {
+    const fh = await getNestedFileHandle(storageDirHandle, relPath, false);
+    return await fh.getFile();
+  } catch {
+    return null; // not cached yet
+  }
+}
+
+async function writeToDisk(relPath, blob) {
+  try {
+    const fh = await getNestedFileHandle(storageDirHandle, relPath, true);
+    const writable = await fh.createWritable();
+    await writable.write(blob);
+    await writable.close();
+  } catch (err) {
+    // Non-fatal — worst case the file just gets re-downloaded next time.
+    self.postMessage({ type: "storage-write-error", message: String((err && err.message) || err) });
+  }
+}
+
 const originalFetch = self.fetch.bind(self);
 self.fetch = async function patchedFetch(input, init) {
-  if (localFileMap && localFileMap.size) {
-    const url = typeof input === "string" ? input : input.url;
-    for (const [suffix, blob] of localFileMap) {
-      if (suffix.length > 3 && url.endsWith(suffix)) {
-        return new Response(blob, {
-          status: 200,
-          headers: { "Content-Type": guessContentType(suffix) },
-        });
+  const url = typeof input === "string" ? input : input.url;
+  const isHFModelFile = /huggingface\.co\//.test(url);
+
+  if (storageDirHandle && isHFModelFile) {
+    const relPath = urlToRelPath(url);
+    if (relPath) {
+      const cached = await readFromDisk(relPath);
+      if (cached) {
+        self.postMessage({ type: "disk-cache-hit", file: relPath });
+        return new Response(cached, { status: 200, headers: { "Content-Type": guessContentType(relPath) } });
       }
+      // Not on disk yet — fetch from network, save a copy, return it.
+      const resp = await originalFetch(input, init);
+      if (resp.ok) {
+        const blob = await resp.blob();
+        writeToDisk(relPath, blob); // fire-and-forget; doesn't block returning the data
+        self.postMessage({ type: "disk-cache-write", file: relPath });
+        return new Response(blob, { status: 200, headers: { "Content-Type": guessContentType(relPath) } });
+      }
+      return resp;
     }
   }
+
   return originalFetch(input, init);
 };
 
@@ -47,29 +110,16 @@ self.onmessage = async (e) => {
   const msg = e.data || {};
 
   switch (msg.type) {
-    case "set-local-files": {
-      const files = msg.files || [];
-      if (!files.length) {
-        localFileMap = null;
-        env.useBrowserCache = true;
-        break;
-      }
-      localFileMap = new Map();
-      for (const f of files) {
-        const parts = f.relPath.split("/");
-        localFileMap.set(f.relPath, f.blob);
-        if (parts.length > 1) localFileMap.set(parts.slice(1).join("/"), f.blob);
-        localFileMap.set(parts[parts.length - 1], f.blob);
-      }
-      env.useBrowserCache = false; // never touch disk cache in local mode
-      pipe = null; // force reload with new source next time
+    case "set-storage-handle": {
+      storageDirHandle = msg.handle || null;
+      env.useBrowserCache = !storageDirHandle; // disk folder replaces browser cache entirely
+      pipe = null; // force reload so the new source takes effect
       loadedKey = null;
-      self.postMessage({ type: "local-files-ready", count: files.length });
       break;
     }
 
-    case "clear-local-files": {
-      localFileMap = null;
+    case "clear-storage-handle": {
+      storageDirHandle = null;
       env.useBrowserCache = true;
       pipe = null;
       loadedKey = null;
@@ -78,7 +128,7 @@ self.onmessage = async (e) => {
 
     case "load-model": {
       const { modelSize, device, modelId } = msg;
-      const key = `${modelSize}:${device}:${localFileMap ? "local" : "remote"}`;
+      const key = `${modelSize}:${device}:${storageDirHandle ? "disk" : "cache"}`;
       if (pipe && loadedKey === key) {
         self.postMessage({ type: "model-ready" });
         break;
@@ -87,7 +137,14 @@ self.onmessage = async (e) => {
         const opts = {
           progress_callback: (p) => self.postMessage({ type: "load-progress", data: p }),
         };
-        if (device === "webgpu") opts.device = "webgpu";
+        if (device === "webgpu") {
+          // Known-good config for Whisper on WebGPU (fp32 encoder + q4 decoder).
+          // Other dtype combos are documented to error out or produce garbage.
+          opts.device = "webgpu";
+          opts.dtype = { encoder_model: "fp32", decoder_model_merged: "q4" };
+        } else {
+          opts.dtype = "q8"; // solid default for CPU/WASM
+        }
         pipe = await pipeline("automatic-speech-recognition", modelId, opts);
         loadedKey = key;
         self.postMessage({ type: "model-ready" });

@@ -9,10 +9,15 @@
    ============================================================ */
 
 const MODEL_MAP = {
-  tiny: "Xenova/whisper-tiny",
-  base: "Xenova/whisper-base",
+  turbo: "onnx-community/whisper-large-v3-turbo",
   small: "Xenova/whisper-small",
+  base: "Xenova/whisper-base",
 };
+// Small/older Whisper checkpoints are known to mistranslate low-resource
+// languages like Sinhala into English even when a language is forced.
+// whisper-large-v3-turbo does not have this problem — it correctly detects
+// and transcribes in the spoken language.
+const UNRELIABLE_SINHALA_MODELS = new Set(["small", "base"]);
 const CHUNK_SECONDS = 28; // per-chunk audio length sent to the model
 const SAMPLE_RATE = 16000;
 
@@ -44,9 +49,9 @@ const engineBadge = document.getElementById("engineBadge");
 const toast = document.getElementById("toast");
 const copyYearEl = document.getElementById("copyYear");
 
-const localModelInput = document.getElementById("localModelInput");
-const selectLocalModelBtn = document.getElementById("selectLocalModelBtn");
-const localModelStatus = document.getElementById("localModelStatus");
+const pickStorageFolderBtn = document.getElementById("pickStorageFolderBtn");
+const storageStatus = document.getElementById("storageStatus");
+const unsupportedNote = document.getElementById("unsupportedNote");
 
 copyYearEl.textContent = new Date().getFullYear();
 
@@ -56,7 +61,7 @@ let currentFileURL = null;
 let isVideo = false;
 let lastChunks = null; // for .srt export
 let device = "wasm";
-let usingLocalModel = false;
+let storageDirHandle = null; // FileSystemDirectoryHandle the tool downloads model files into
 
 /* ---------------- worker setup ---------------- */
 const worker = new Worker("worker.js", { type: "module" });
@@ -80,8 +85,14 @@ worker.onmessage = (e) => {
       if (resolver) { resolver.resolve(msg); chunkResolvers.delete(msg.chunkIndex); }
       break;
     }
-    case "local-files-ready":
-      showToast(`✓ Local model files ${msg.count}ක් load කරගන්නා ලදී`);
+    case "disk-cache-write":
+      // A model file was downloaded and saved to the chosen folder for next time.
+      break;
+    case "disk-cache-hit":
+      // A model file was read straight from the chosen folder (no download).
+      break;
+    case "storage-write-error":
+      console.warn("Could not save to folder:", msg.message);
       break;
     case "error": {
       if (msg.chunkIndex != null && chunkResolvers.has(msg.chunkIndex)) {
@@ -153,36 +164,93 @@ function showToast(msg) {
   toastTimer = setTimeout(() => toast.classList.remove("show"), 3200);
 }
 
-/* ---------------- local model folder selection ---------------- */
-selectLocalModelBtn.addEventListener("click", () => localModelInput.click());
+/* ---------------- model storage folder (File System Access API) ---------------- */
+const STORAGE_SUPPORTED = "showDirectoryPicker" in window;
+const IDB_NAME = "rl-sinhala-transcriber";
+const IDB_STORE = "handles";
+const IDB_KEY = "modelStorageDir";
 
-localModelInput.addEventListener("change", async (e) => {
-  const files = Array.from(e.target.files || []);
-  const relevant = files.filter((f) => /\.(onnx|json|txt)$/i.test(f.name));
+function idbOpen() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(IDB_STORE);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function idbSet(key, value) {
+  const db = await idbOpen();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, "readwrite");
+    tx.objectStore(IDB_STORE).put(value, key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+async function idbGet(key) {
+  const db = await idbOpen();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, "readonly");
+    const req = tx.objectStore(IDB_STORE).get(key);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
 
-  if (!relevant.length) {
-    showToast("⚠ මෙම folder එකේ model files (.onnx/.json) හමු නොවුණි");
+function activateStorageFolder(handle) {
+  storageDirHandle = handle;
+  worker.postMessage({ type: "set-storage-handle", handle });
+  storageStatus.innerHTML = `✓ <strong>${handle.name}</strong> folder එකට connect විය — model files එතනට save/load වේ (cache/download නැවත වෙන්නේ නෑ).`;
+  pickStorageFolderBtn.textContent = "📁 වෙනස් Folder එකක් තෝරන්න";
+  delete pickStorageFolderBtn.dataset.reconnect;
+}
+
+async function initStorageFolder() {
+  if (!STORAGE_SUPPORTED) {
+    unsupportedNote.hidden = false;
+    pickStorageFolderBtn.hidden = true;
     return;
   }
+  try {
+    const saved = await idbGet(IDB_KEY);
+    if (!saved) return;
+    const perm = await saved.queryPermission({ mode: "readwrite" });
+    if (perm === "granted") {
+      activateStorageFolder(saved);
+    } else {
+      storageStatus.innerHTML = `🔌 කලින් තෝරාගත් <strong>${saved.name}</strong> folder එකට reconnect වීමට click කරන්න.`;
+      pickStorageFolderBtn.textContent = `🔌 ${saved.name} වෙත Reconnect වෙන්න`;
+      pickStorageFolderBtn.dataset.reconnect = "1";
+    }
+  } catch (e) {
+    /* nothing saved yet — fine, default state stays */
+  }
+}
+initStorageFolder();
 
-  const payload = relevant.map((f) => ({
-    relPath: f.webkitRelativePath || f.name,
-    blob: f,
-  }));
-
-  worker.postMessage({ type: "set-local-files", files: payload });
-  usingLocalModel = true;
-  localModelStatus.innerHTML =
-    `✓ ${relevant.length} files select කර ඇත — <strong>local mode active</strong> (cache/download skip වේ). ` +
-    `<button type="button" class="link-btn" id="clearLocalModelBtn">Remote/cache mode වෙත මාරු වන්න</button>`;
-
-  document.getElementById("clearLocalModelBtn").addEventListener("click", () => {
-    worker.postMessage({ type: "clear-local-files" });
-    usingLocalModel = false;
-    localModelInput.value = "";
-    localModelStatus.textContent = "";
-    showToast("Remote/cache mode වෙත මාරු විය");
-  });
+pickStorageFolderBtn.addEventListener("click", async () => {
+  try {
+    if (pickStorageFolderBtn.dataset.reconnect === "1") {
+      const saved = await idbGet(IDB_KEY);
+      const perm = await saved.requestPermission({ mode: "readwrite" });
+      if (perm === "granted") {
+        activateStorageFolder(saved);
+        showToast("✓ Folder එකට reconnect විය");
+      } else {
+        showToast("⚠ Permission ලැබුණේ නෑ");
+      }
+      return;
+    }
+    const handle = await window.showDirectoryPicker({ mode: "readwrite" });
+    await idbSet(IDB_KEY, handle);
+    activateStorageFolder(handle);
+    showToast("✓ Folder එක save කරගන්නා ලදී");
+  } catch (e) {
+    if (e && e.name !== "AbortError") {
+      console.error(e);
+      showToast("⚠ Folder select කිරීමේ දෝෂයක්");
+    }
+  }
 });
 
 /* ---------------- file handling ---------------- */
@@ -292,6 +360,24 @@ function splitAudio(float32, chunkSeconds) {
   return chunks.length ? chunks : [{ data: float32, timeOffset: 0 }];
 }
 
+// Sinhala Unicode block is U+0D80–U+0DFF. If a non-trivial chunk of text
+// comes back with no Sinhala characters at all, the model has likely
+// drifted into English (a known issue with smaller Whisper checkpoints).
+const SINHALA_RANGE = /[\u0D80-\u0DFF]/;
+let englishDriftWarned = false;
+function checkForEnglishDrift(text, modelSize) {
+  if (englishDriftWarned) return;
+  const trimmed = text.trim();
+  if (trimmed.length < 8) return;
+  if (!SINHALA_RANGE.test(trimmed) && /[a-zA-Z]{4,}/.test(trimmed)) {
+    englishDriftWarned = true;
+    const suggestion = UNRELIABLE_SINHALA_MODELS.has(modelSize)
+      ? ' "Turbo" model එකට මාරු වී නැවත try කරන්න.'
+      : "";
+    showToast("⚠ Output එක English බවට හැරී ඇති බව පෙනේ." + suggestion);
+  }
+}
+
 function setProgress(pct) {
   const clamped = Math.max(0, Math.min(100, pct));
   progressFill.style.width = clamped.toFixed(0) + "%";
@@ -311,16 +397,17 @@ transcribeBtn.addEventListener("click", async () => {
   clearOutputBtn.disabled = true;
   transcriptOutput.value = "";
   lastChunks = null;
+  englishDriftWarned = false;
   updateCounts();
   progressBlock.hidden = false;
 
   try {
     // 1) Load model (in worker — page stays responsive)
-    progressLabel.textContent = usingLocalModel
-      ? `"${modelSize}" model එක ඔබේ folder එකෙන් load වෙමින්…`
+    progressLabel.textContent = storageDirHandle
+      ? `"${modelSize}" model එක folder එකෙන් load / download වෙමින්…`
       : `"${modelSize}" model download/load වෙමින්…`;
-    progressNote.textContent = usingLocalModel
-      ? "Local mode — network download කිසිවක් සිදු නොවේ."
+    progressNote.textContent = storageDirHandle
+      ? "Folder එකේ already save කරගත් files නම් network එකකින් තොරව කෙලින්ම load වේ; නැති ඒවා පමණක් download කර folder එකටම save වේ."
       : "පළමු වතාවේ පමණි — ඊළඟට browser cache එකෙන් ඉක්මනින් load වේ.";
     setProgress(0);
 
@@ -360,6 +447,7 @@ transcribeBtn.addEventListener("click", async () => {
         copyBtn.disabled = false;
         downloadTxtBtn.disabled = false;
         clearOutputBtn.disabled = false;
+        checkForEnglishDrift(pieceText, modelSize);
       }
 
       (result.chunks || []).forEach((c) => {

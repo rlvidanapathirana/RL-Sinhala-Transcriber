@@ -46,13 +46,22 @@ the model weights from the Hugging Face CDN and caches them (via the Cache
 API), so subsequent visits are fast. On lower-spec machines this first
 download/cache step can be heavy — see "Local model mode" below to skip it.
 
-### Local model mode (manual download)
-Click **"🖥️ දියුණු විකල්පය"** in the tool, download the full model folder
-from the linked Hugging Face page (keeping the `onnx/` subfolder intact),
-then select that folder in the tool. The worker intercepts the model's file
-requests and serves them directly from the selected local files — no
-network call, no Cache Storage write. This only works in Chromium-based
-browsers (Chrome, Edge) that support `webkitdirectory` folder selection.
+### Local model storage folder (skip repeated downloads/cache)
+Click **"🖥️ Model එක Computer එකේ Folder එකක Save කරගන්න"** and pick any folder.
+From then on the tool manages that folder itself:
+
+- If the needed model files aren't in the folder yet, the tool downloads them
+  once from Hugging Face and **saves a copy straight into the folder** (via
+  the File System Access API) — no browser Cache Storage bloat.
+- On every later run (this session or a future visit, once you reconnect the
+  folder), the tool checks the folder first and reads matching files
+  straight from disk — no network call at all.
+- If you already have a previously-downloaded model folder, the tool
+  detects the existing files automatically and uses them as-is.
+
+This only works in Chromium-based browsers (Chrome, Edge) that support the
+File System Access API; unsupported browsers automatically fall back to the
+normal browser-cache mode, with a note explaining why.
 
 ## Hosting on GitHub Pages
 
@@ -66,12 +75,26 @@ This is a static site — no build step required.
 
 That's it. No Node build, no server, no environment variables.
 
-## Notes on accuracy
+## Why the transcript sometimes came out in English (and the fix)
 
-Whisper's Sinhala support is decent but not perfect, especially with the
-smaller/faster models. For best results:
+Whisper's smaller checkpoints (`tiny`, `base`, `small`) were trained on very
+little Sinhala audio. Even when you force `language: "sinhala"`, they can
+silently "translate" instead of transcribe — this is a
+[documented Whisper limitation](https://huggingface.co/openai/whisper-large-v3/discussions/71),
+not a bug in this tool's code.
 
-- Use the **Small** model (the default/recommended option).
+**Fix applied:** the default/recommended model is now
+[`onnx-community/whisper-large-v3-turbo`](https://huggingface.co/onnx-community/whisper-large-v3-turbo) —
+a pruned, ONNX-converted version of OpenAI's Whisper large-v3 that correctly
+detects and transcribes low-resource languages like Sinhala instead of
+translating them. It's a larger download (roughly 900MB–1.5GB depending on
+quantization) but is what community WebGPU-in-browser Whisper demos use for
+reliable multilingual output. The `Small`/`Base` options are still available
+(faster, smaller) but are labeled as unreliable for Sinhala, and the tool
+shows a warning toast if it detects the output has drifted into English.
+
+For best results:
+- Use the **Large-v3 Turbo** model (the default/recommended option).
 - Use a recording with minimal background noise.
 - Shorter, clearer speech transcribes more reliably than long noisy audio.
 
