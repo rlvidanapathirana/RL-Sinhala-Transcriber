@@ -56,7 +56,22 @@ async function getNestedFileHandle(rootHandle, relPath, create) {
 async function readFromDisk(relPath) {
   try {
     const fh = await getNestedFileHandle(storageDirHandle, relPath, false);
-    return await fh.getFile();
+    const file = await fh.getFile();
+    if (!file || file.size === 0) return null; // guard against empty/corrupted files
+
+    if (relPath.endsWith(".json")) {
+      // Validate JSON files before trusting them — a file left over from a
+      // previously interrupted/raced write would otherwise fail deep inside
+      // the model-loading code with a confusing "Unexpected end of JSON
+      // input" error every single time. Treat invalid JSON as "not cached"
+      // so it gets re-downloaded and overwritten instead.
+      try {
+        JSON.parse(await file.text());
+      } catch {
+        return null;
+      }
+    }
+    return file;
   } catch {
     return null; // not cached yet
   }
@@ -74,6 +89,28 @@ async function writeToDisk(relPath, blob) {
   }
 }
 
+// De-duplicate concurrent fetch+save for the same file: transformers.js
+// requests several files in parallel, and without this, two requests for
+// the same file could both decide "not cached yet" and write to disk at
+// the same time, corrupting it. Every request for a given relPath now
+// shares a single in-flight download+write.
+const inFlightDownloads = new Map(); // relPath -> Promise<Blob>
+
+function downloadAndCache(relPath, input, init) {
+  if (inFlightDownloads.has(relPath)) return inFlightDownloads.get(relPath);
+  const promise = (async () => {
+    const resp = await originalFetch(input, init);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status} for ${relPath}`);
+    const blob = await resp.blob();
+    await writeToDisk(relPath, blob); // awaited + serialized per relPath by this shared promise
+    self.postMessage({ type: "disk-cache-write", file: relPath });
+    return blob;
+  })();
+  inFlightDownloads.set(relPath, promise);
+  promise.finally(() => inFlightDownloads.delete(relPath));
+  return promise;
+}
+
 const originalFetch = self.fetch.bind(self);
 self.fetch = async function patchedFetch(input, init) {
   const url = typeof input === "string" ? input : input.url;
@@ -85,17 +122,23 @@ self.fetch = async function patchedFetch(input, init) {
       const cached = await readFromDisk(relPath);
       if (cached) {
         self.postMessage({ type: "disk-cache-hit", file: relPath });
-        return new Response(cached, { status: 200, headers: { "Content-Type": guessContentType(relPath) } });
+        return new Response(cached, {
+          status: 200,
+          headers: { "Content-Type": guessContentType(relPath), "Content-Length": String(cached.size) },
+        });
       }
-      // Not on disk yet — fetch from network, save a copy, return it.
-      const resp = await originalFetch(input, init);
-      if (resp.ok) {
-        const blob = await resp.blob();
-        writeToDisk(relPath, blob); // fire-and-forget; doesn't block returning the data
-        self.postMessage({ type: "disk-cache-write", file: relPath });
-        return new Response(blob, { status: 200, headers: { "Content-Type": guessContentType(relPath) } });
+      try {
+        const blob = await downloadAndCache(relPath, input, init);
+        return new Response(blob, {
+          status: 200,
+          headers: { "Content-Type": guessContentType(relPath), "Content-Length": String(blob.size) },
+        });
+      } catch (err) {
+        // Fall back to a plain network fetch (without disk caching) rather
+        // than failing the whole model load over a storage hiccup.
+        self.postMessage({ type: "storage-write-error", message: String((err && err.message) || err) });
+        return originalFetch(input, init);
       }
-      return resp;
     }
   }
 
